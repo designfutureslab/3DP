@@ -41,18 +41,14 @@ M584 E122.0                     ; map extruder to the 1XD
 ;   AMPS  = 3  (1.6 A RMS — the Atom motor's rating)
 ;   uSTEP = 2  (16 microsteps, interpolated, 3200 pulses/rev)
 ;   STALL = 1  (keeps CoolStep on; 0 disables it — don't use 0)
-; uSTEP 2 = 3200 pulses/rev, which pulsar_init.g's RPM conversion assumes
-; (global.pulsar_motor_pulses_per_rev). Change both together.
+; uSTEP 2 keeps the steps/mm below valid. Other ustep: M92 = 1000 x (ustep/16).
 ; Wiring (DYZE CONTROLLER terminal): STEP, DIR, ENA, GND from the 1XD;
 ; P-UP and STALL only needed for stall detection. DYZE inputs take 3.3-5 V
 ; directly — NO series resistors with the 1XD's 5 V outputs (resistors
 ; are only for 12/24/48 V controllers). ENA is active-low and the driver
 ; is enabled when ENA is unconnected (DYZE's own Duet example uses R1 —
 ; if the motor won't energise with R0 above, try R1).
-; Steps/mm comes from pulsar_init.g (called near the top of this file) so
-; the RPM -> feedrate conversion and M92 can never disagree. To recalibrate,
-; change global.pulsar_steps_per_mm in pulsar_init.g, not this line.
-M92  E{global.pulsar_steps_per_mm}  ; 1000 = Dyze baseline at 16x
+M92  E1000                      ; Dyze baseline steps/mm at 16x (calibrate later)
 
 ; Motion (start conservative)
 M203 E6000                      ; max feed 6000 mm/min (100 mm/s)

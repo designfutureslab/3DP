@@ -23,13 +23,13 @@ periodically. Moving the keep-it-spinning logic onto the Duet:
 |---|---|---|
 | `sys/config.g` | `0:/sys/config.g` | Reference copy of the live Duet config. Includes the `M98 P"pulsar_init.g"` hook. Not auto-deployed — the Duet has its own working copy. |
 | `sys/daemon.g` | `0:/sys/daemon.g` | Background loop. RRF auto-runs while booted. Feeds the screw short `G1 E` chunks while `pulsar_running`; computes its own inter-chunk dwell from chunk/feed. |
-| `sys/pulsar_init.g` | `0:/sys/pulsar_init.g` | Declares the globals the daemon reads (`pulsar_running`, `pulsar_rpm`, `pulsar_chunk`) plus the drive-train constants used to convert screw RPM to an E feedrate. Called from `config.g` before `M92`. |
+| `sys/pulsar_init.g` | `0:/sys/pulsar_init.g` | Declares the globals the daemon reads (`pulsar_running`, `pulsar_feed`, `pulsar_chunk`). Called once from `config.g`. |
 | `macros/pulsar_preheat.g` | `0:/macros/pulsar_preheat.g` | Set + activate both zones via `M568 P1 S<barrel> R<barrel> A2` / `M568 P2 S<nozzle> R<nozzle> A2` (each zone's own single-heater tool), block until reached with `M116 P1` / `M116 P2`. Echoes the parsed temps to the console. See "Why each heater has its own tool" below for why. |
-| `macros/pulsar_start.g` | `0:/macros/pulsar_start.g` | Begin continuous extrusion. **Clean-slate:** stops + drains (`M400`) first, resets E origin + `M221 100`, then sets `pulsar_rpm` (from `S<rpm>`) and `pulsar_running = true`. Starting IS the reset — a print can't inherit stale state from a previous run. |
+| `macros/pulsar_start.g` | `0:/macros/pulsar_start.g` | Begin continuous extrusion. **Clean-slate:** stops + drains (`M400`) first, resets E origin + `M221 100`, then sets `pulsar_feed` and `pulsar_running = true`. Starting IS the reset — a print can't inherit stale state from a previous run. |
 | `macros/pulsar_purge.g` | `0:/macros/pulsar_purge.g` | **Blocking** prime — `G1 E<mm> F<feed>` + `M400`. Run before a job (from `preheat_purge.script` or a DWC button), not on the live path. |
 | `macros/pulsar_stop.g` | `0:/macros/pulsar_stop.g` | Canonical safe-idle: `pulsar_running = false`, **`M400` to drain the queue** (so "stopped" means stopped, not a few cm of buffered ooze), `M221 S0`, release motor. Heaters left on. |
 | `macros/debug/*.g` | `0:/macros/debug/` | DWC button macros for bench debugging — Status, Resume, Pause, Stop & Clear, Prime 10 mm, Cooldown. See "Debug buttons" below. |
-| `macros/pulsar_flow.g` | `0:/macros/pulsar_flow.g` | `M221 S<percent>`. **Legacy** — rate is now screw RPM via `pulsar_rpm`; kept only as an optional extrusion-factor trim for DWC. |
+| `macros/pulsar_flow.g` | `0:/macros/pulsar_flow.g` | `M221 S<percent>`. **Legacy** — rate is now screw speed via `pulsar_feed`; kept only as an optional extrusion-factor trim for DWC. |
 | `macros/pulsar_retract.g` | `0:/macros/pulsar_retract.g` | Relative-E retract. Largely a no-op on a screw; not used by the live flow. |
 | `macros/pulsar_unretract.g` | `0:/macros/pulsar_unretract.g` | Relative-E unretract. Not used by the live flow. |
 | `macros/pulsar_cooldown.g` | `0:/macros/pulsar_cooldown.g` | Both zone heaters off (`M568 P1/P2 A0`). |
@@ -52,7 +52,7 @@ periodically. Moving the keep-it-spinning logic onto the Duet:
 3. **Reboot the Duet** (`M999` from the console, or power-cycle).
 4. **Verify** — from the DWC console:
    - `echo global.pulsar_running` should return `false`.
-   - `echo global.pulsar_rpm` should return `30`, and `echo global.pulsar_mm_per_rev` about `19.9`.
+   - `echo global.pulsar_feed` should return `900`.
    - DWC's "Object Model" pane should show the daemon ticking (sleeping
      in its idle branch).
 
@@ -112,9 +112,8 @@ That was the unresponsiveness, not a bug.
 Fix: keep the screw fed with **short** chunks (default 5 mm) and control
 everything by setting Duet globals directly over Telnet:
 
-- **Rate** — `set global.pulsar_rpm = <screw RPM>`. Screw speed *is*
-  the deposition rate on a single screw, so this is the "flow" knob. The
-  daemon converts it to an E feedrate each chunk (see "Rate in RPM"). `M221`
+- **Rate** — `set global.pulsar_feed = <mm/min>`. Screw speed *is* the
+  deposition rate on a single screw, so this is the "flow" knob. `M221`
   is no longer used for live rate (it lagged a whole chunk).
 - **Pause / resume** — `set global.pulsar_running = false` / `true`.
 
@@ -133,7 +132,7 @@ Duet). An earlier version fed a single chunk then returned, so the screw
 got one 5 mm blip every 5–6 s — a stutter that looked exactly like a
 low-feed problem but wasn't (feed was a correct 700). The `while` loop
 keeps the screw fed tightly regardless of RRF's re-invocation cadence,
-and re-reads `pulsar_rpm` / `pulsar_running` each iteration so live
+and re-reads `pulsar_feed` / `pulsar_running` each iteration so live
 control still bites within ~1 chunk. When `pulsar_running` goes false
 the loop exits, the file returns, and RRF re-invokes it a few seconds
 later to idle until the next run. If you ever refactor `daemon.g` back
@@ -144,30 +143,13 @@ to "one chunk per invocation," the 5–6 s stutter returns.
 | Global | Default | Meaning |
 |---|---|---|
 | `pulsar_running` | `false` | While true, the daemon's internal `while` loop feeds one chunk per iteration. Clear it to pause (loop exits within ~1 chunk). |
-| `pulsar_rpm` | `30` | Screw RPM — the live rate knob. **Keep > 0 while running**; pause via the flag, never via rpm 0. |
-| `pulsar_chunk` | `2` | mm of E per chunk. Small bounds how much is committed ahead of a pause/rate change. |
-| `pulsar_motor_pulses_per_rev` | `3200` | Motor pulses per motor rev — DYZE uSTEP switch position 2. |
-| `pulsar_gear_ratio` | `6.23` | Pulsar Atom gearbox (big Pulsar = 11.46). |
-| `pulsar_steps_per_mm` | `1000` | E steps/mm; `config.g`'s `M92` reads this. |
-| `pulsar_mm_per_rev` | derived | `pulses × gear / steps_per_mm` = E-mm per screw turn (19.936 on the Atom). Recomputed every time `pulsar_init.g` runs. |
+| `pulsar_feed` | `600` | F-value (mm/min) — the live rate knob. **Must stay > 0 while running** (the daemon divides the dwell by it; pause via the flag, never via feed 0). |
+| `pulsar_chunk` | `5` | mm of E per chunk. Short = responsive. |
 
-### Rate in RPM
-
-Everything outside the Duet — GH, the robot, the debug buttons — talks in
-**screw RPM**. The daemon converts each chunk's feedrate itself:
-
-    F (mm/min) = pulsar_rpm × pulsar_mm_per_rev
-
-On the Atom, 1 screw turn = 3200 × 6.23 / 1000 = 19.936 mm of E, so
-30 RPM ≈ 598 mm/min (the old F600 default). Latency is unchanged — it's
-the same single fire-and-forget `set global` line as before, plus one
-multiply per chunk on the Duet.
-
-**Check it once on the machine:** set `pulsar_rpm = 10`, start, and count
-screw turns (or motor-shaft turns ÷ 6.23) over 60 s. If it isn't 10, the
-gear ratio or uSTEP setting is off — fix the constant, not the RPM.
-For another Pulsar, or a different uSTEP position, change
-`pulsar_gear_ratio` / `pulsar_motor_pulses_per_rev` in `pulsar_init.g`.
+There is no `pulsar_dwell` global any more — `daemon.g` computes the
+inter-chunk dwell inline as `chunk / feed × 60 × 0.9` every iteration, so
+a live feed change re-paces itself (the `×0.9` issues the next chunk just
+before the current finishes → queue depth ~1, continuous motion).
 
 ## Debug buttons (DWC Macros tab)
 
@@ -177,8 +159,8 @@ console commands. Upload the whole `duet/macros/debug/` folder.
 
 | Button | Does |
 |---|---|
-| `1_Status` | Echoes `pulsar_running` / `pulsar_rpm` (+ equivalent mm/min) / `pulsar_chunk` and the drive-train constants to the console (temps are already live on the dashboard). |
-| `2_Resume` | Starts the screw at the current `pulsar_rpm` (bumps it to 30 if it's 0). |
+| `1_Status` | Echoes `pulsar_running` / `pulsar_feed` / `pulsar_chunk` to the console (temps are already live on the dashboard). |
+| `2_Resume` | Starts the screw at the current `pulsar_feed` (bumps it to 600 if it's 0). |
 | `3_Pause` | Stops the screw, leaves everything else as-is. |
 | `4_Stop_and_Clear` | **Panic button.** Full `pulsar_stop.g` — daemon off, queue drained, flow 0, motor released. Heaters stay on. |
 | `5_Prime_10mm` | Manually extrudes 10 mm to prime/clear the nozzle (stops the daemon first so it doesn't fight the move). Zones should be at temp. |
@@ -193,7 +175,7 @@ a button on it.
 You don't need to manually reset anything between prints. `pulsar_start.g`
 does a clean-slate start every time: it clears `pulsar_running`, drains
 the queue with `M400`, re-zeroes the E origin and `M221`, and only then
-sets the RPM and starts. So a stale `pulsar_running = true` or a
+sets the feed and starts. So a stale `pulsar_running = true` or a
 half-drained queue from a previous run (or from bench testing) can't leak
 into the next print. If a student aborts a print mid-run, hit
 **Stop & Clear** (or just start the next print — it resets itself).
@@ -204,8 +186,8 @@ into the next print. If a student aborts a print mid-run, hit
 M98 P"pulsar_clear_faults.g"
 M98 P"pulsar_preheat.g" B<barrel> N<nozzle>      ; blocks until at temp
 M98 P"pulsar_purge.g"   E<mm> F<mm_per_min>      ; blocks until purge done
-M98 P"pulsar_start.g"   S<rpm>                    ; screw runs continuously
-set global.pulsar_rpm = <screw_rpm>               ; live rate (immediate)
+M98 P"pulsar_start.g"   F<feed>                   ; screw runs continuously
+set global.pulsar_feed = <mm_per_min>             ; live rate (immediate)
 set global.pulsar_running = false                 ; pause (immediate)
 set global.pulsar_running = true                  ; resume (immediate)
 M98 P"pulsar_stop.g"
@@ -214,12 +196,13 @@ M98 P"pulsar_cooldown.g"
 
 Macro parameters are optional; sensible defaults are baked in. The
 URScript helper functions in `urscript/pulsar/lib_pulsar.script` wrap
-each of these (`pulsar_set_rpm`, `pulsar_pause`, `pulsar_resume`, …).
+each of these (`pulsar_set_rate`, `pulsar_pause`, `pulsar_resume`, …).
 
 ## Tuning notes
 
-There's no dwell in the daemon loop (it was a queued stop that caused a
-pulse), so the only latency knob is chunk size:
+Dwell is no longer a separate global — `daemon.g` derives it from
+`pulsar_chunk` and `pulsar_feed` each iteration (`chunk / feed × 60 ×
+0.9`), so the only knob is chunk size:
 
 - **Chunk too small** → daemon iterates very frequently (more Duet I/O),
   and the screw stop-starts more often between chunks. If you see flow
@@ -229,10 +212,8 @@ pulse), so the only latency knob is chunk size:
   to one chunk to land. At the extreme (the old 1000 mm) you're back to
   ~minute-scale lag, and a single chunk can exceed RRF's move-duration
   cap ("move duration too long"). Default 5 mm keeps response ~0.3–0.8 s.
-- **Low RPM = longer chunks in time.** A 2 mm chunk is ~0.2 s at 30 RPM
-  but ~1.2 s at 5 RPM, so live changes land slower at very low RPM.
-- **`pulsar_rpm` must stay > 0 while running.** Pause by clearing
-  `pulsar_running`, never by setting RPM to 0.
+- **`pulsar_feed` must stay > 0 while running** — it divides the dwell.
+  Pause by clearing `pulsar_running`, never by setting feed to 0.
 
 ## Duet→UR ready signal (hardware DIO) — reserved for future safety use
 

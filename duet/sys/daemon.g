@@ -29,17 +29,15 @@
 ; build (run  M409 K"move.queue"  to inspect).
 ;
 ; Live control, re-read every iteration:
-;   pulsar_rpm     — screw RPM; the rate / "flow" knob. Converted to an E
-;                    feedrate here: F = rpm x pulsar_mm_per_rev (see
-;                    pulsar_init.g). One multiply per chunk — no latency cost.
+;   pulsar_feed    — F-value (mm/min); the rate / "flow" knob
 ;   pulsar_running — bool; clear it to pause (loop exits, screw coasts to
 ;                    a stop once the queued chunks drain)
-;   pulsar_rpm must be > 0 while running; the > 0 guard is belt-and-braces.
+;   pulsar_feed must be > 0 while running; the > 0 guard is belt-and-braces.
 ;
 ; Block terminators: dedent-based (RRF 3.6 rejects both bare `end` and
 ; `endif`). The `G4 S0.2` at column 0 closes the while loop and runs once
 ; after it exits (idle tick), then the file returns.
 
-while exists(global.pulsar_running) && global.pulsar_running && global.pulsar_rpm > 0
-  G1 E{global.pulsar_chunk} F{global.pulsar_rpm * global.pulsar_mm_per_rev}
+while exists(global.pulsar_running) && global.pulsar_running && global.pulsar_feed > 0
+  G1 E{global.pulsar_chunk} F{global.pulsar_feed}
 G4 S0.2
