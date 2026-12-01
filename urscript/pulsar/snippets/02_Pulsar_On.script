@@ -1,0 +1,7 @@
+# Pulsar_On — start of each bead.
+#
+# Unretract (at the first bead this is a small prime), then start the
+# screw at the current rate. [LD] = distance (mm), [LE] = feed (mm/min).
+
+pulsar_unretract([LD], [LE])
+pulsar_run()

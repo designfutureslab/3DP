@@ -1,0 +1,7 @@
+# Pulsar_Off — end of each bead, before the travel move.
+#
+# Stop the screw, then draw back. The retract queues behind any chunks
+# still draining, so it runs right after the screw stops.
+
+pulsar_pause()
+pulsar_retract([LD], [LE])

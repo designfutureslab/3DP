@@ -1,0 +1,9 @@
+# Pulsar_End — End, on the end pose.
+#
+# Stop the screw (daemon off, queue drained, motor released), turn the
+# heaters off, tell the operator, close the socket.
+
+pulsar_stop()
+pulsar_cooldown()
+popup("Job done. The heaters are cooling down.", title="Pulsar", warning=False, error=False, blocking=True)
+duet_close()

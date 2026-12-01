@@ -1,0 +1,8 @@
+# Pulsar_Rate_<F> — set the extrusion rate.
+#
+# One command per F value (E feed, mm/min). Round F to a whole number
+# first; the name carries the value (e.g. Pulsar_Rate_600), so commands
+# with different code have different names. Emit one before the first
+# Pulsar_On. Takes effect within ~1 daemon chunk.
+
+pulsar_set_rate(600)

@@ -1,0 +1,18 @@
+# Pulsar_Setup — Start, on the start pose.
+#
+# Connect, check the Duet answers, clear heater faults, wait for the
+# operator to press Continue, then arm the extruder (clean slate, screw
+# STOPPED). Nothing extrudes yet. In GH this command also carries the
+# Declaration (every def, once) — see grasshopper-integration.md.
+# Preheat + purge happen before this program, in the preheat routine.
+
+duet_open("172.22.22.100", 23)
+
+if (duet_handshake(2.0) == False):
+  popup("ERROR: the Duet did not respond. Check it is on and the network cable is in. Stopping.", title="Pulsar", warning=False, error=True, blocking=True)
+  halt
+end
+
+pulsar_clear_heater_faults()
+popup("Pulsar connected. Check both zones are at temperature, then press Continue to start the print.", title="Pulsar", warning=False, error=False, blocking=True)
+pulsar_arm()
