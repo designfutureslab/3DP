@@ -13,7 +13,7 @@
 #   - UR fires Duet macros via M98 over Telnet, and sets Duet globals
 #     directly for live control (rate / pause).
 #   - The screw is a stepper, so daemon.g keeps it turning by feeding
-#     SHORT G1 E chunks. Live rate = `set global.pulsar_feed`; pause =
+#     SHORT G1 E chunks. Live rate = `set global.pulsar_rpm` (screw RPM); pause =
 #     `set global.pulsar_running = false`. Both are immediate meta-
 #     commands (no queue lag) and fire-and-forget (no socket read, no
 #     UR blocking) — the screw responds within ~1 chunk (~0.3-0.8 s).
@@ -53,10 +53,11 @@ def Program():
   barrel = 215
   nozzle = 245
 
-  # feed = starting screw speed (mm/min = deposition rate). feed2 is used
-  # in the live rate-change step to show it takes effect within ~1 chunk.
-  feed  = 600
-  feed2 = 350
+  # rpm = starting screw RPM (= deposition rate). rpm2 is used in the
+  # live rate-change step to show it takes effect within ~1 chunk.
+  # 30 RPM ~= the old F600 on the Pulsar Atom.
+  rpm  = 30
+  rpm2 = 18
 
   # Purge prime (blocking) — mm of E and the feed to push it at.
   purge_mm   = 200
@@ -132,15 +133,15 @@ def Program():
     duet_send_m98_and_read("pulsar_purge.g", " E" + to_str(mm) + " F" + to_str(f), 300.0)
   end
 
-  def pulsar_start(f):
-    duet_send_m98("pulsar_start.g", " F" + to_str(f))
+  def pulsar_start(r):
+    duet_send_m98("pulsar_start.g", " S" + to_str(r))
   end
 
   # Live control — set Duet globals directly, fire-and-forget. RRF
   # processes these immediately (meta-commands, not queued motion); the
   # daemon picks them up within ~1 chunk. No socket read, so no blocking.
-  def pulsar_set_rate(f):
-    duet_send_line("set global.pulsar_feed = " + to_str(f))
+  def pulsar_set_rpm(r):
+    duet_send_line("set global.pulsar_rpm = " + to_str(r))
   end
 
   def pulsar_pause():
@@ -187,11 +188,11 @@ def Program():
   popup("7/12  Purge (BLOCKING): " + to_str(purge_mm) + " mm at F" + to_str(purge_feed) + ". Waits until the move completes. Watch for clean flow.", title="Debug", warning=False, error=False, blocking=True)
   pulsar_purge(purge_mm, purge_feed)
 
-  popup("8/12  Start extrusion — daemon feeds short chunks (feed=" + to_str(feed) + "). Screw should turn continuously.", title="Debug", warning=False, error=False, blocking=True)
-  pulsar_start(feed)
+  popup("8/12  Start extrusion — daemon feeds short chunks (" + to_str(rpm) + " RPM). Screw should turn continuously.", title="Debug", warning=False, error=False, blocking=True)
+  pulsar_start(rpm)
 
-  popup("9/12  Live rate change to feed=" + to_str(feed2) + ". Watch the screw slow within ~1 chunk — no wait for a long move to drain.", title="Debug", warning=False, error=False, blocking=True)
-  pulsar_set_rate(feed2)
+  popup("9/12  Live rate change to " + to_str(rpm2) + " RPM. Watch the screw slow within ~1 chunk — no wait for a long move to drain.", title="Debug", warning=False, error=False, blocking=True)
+  pulsar_set_rpm(rpm2)
 
   popup("10/12  Pause test: screw should stop within ~1 chunk. Click OK to resume.", title="Debug", warning=False, error=False, blocking=True)
   pulsar_pause()

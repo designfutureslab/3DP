@@ -16,30 +16,31 @@ while `pulsar_running` is set. The live print program never blocks:
   runs **once before** the job. The print program assumes they've been
   done.
 - **Live control** (rate, pause, resume) is done by setting Duet globals
-  directly over Telnet — `set global.pulsar_feed = …` and
+  directly over Telnet — `set global.pulsar_rpm = …` and
   `set global.pulsar_running = …`. These are immediate meta-commands, so
   the screw responds within ~one chunk (~0.3–0.8 s), fire-and-forget,
   no socket read, no UR-side wait.
 
-Screw speed (`pulsar_feed`) IS the deposition rate on a single screw, so
-it's the flow knob — the old `M221` extrusion-factor path is retired
+Screw RPM (`pulsar_rpm`) IS the deposition rate on a single screw, so
+it's the flow knob. The robot and GH only deal in RPM; the Duet converts
+RPM to an E feedrate itself (`duet/README.md` "Rate in RPM") — the old `M221` extrusion-factor path is retired
 because it lagged a whole queued chunk. See `/duet/README.md`
 "Responsiveness" for the stepper-vs-spindle reasoning.
 
 ```
                         Duet 3 / Pulsar Atom
                        ┌──────────────────────────────────────┐
-   UR5 CB3             │ globals: pulsar_running, feed, chunk  │
+   UR5 CB3             │ globals: pulsar_running, rpm, chunk   │
    ┌──────┐            │                                       │
-   │  UR  │ ─telnet─►  │   M98 P"pulsar_start.g" F600          │
-   │ URS  │            │   set global.pulsar_feed = 350   (live)│
+   │  UR  │ ─telnet─►  │   M98 P"pulsar_start.g" S30           │
+   │ URS  │            │   set global.pulsar_rpm = 18     (live)│
    │      │            │   set global.pulsar_running = false   │
    └──────┘            │                                       │
                        │   0:/sys/daemon.g (background)        │
                        │   ┌───────────────────────────────┐   │
-                       │   │ if pulsar_running & feed>0:   │   │
-                       │   │   G1 E{chunk} F{feed}  (short)│   │
-                       │   │   G4 S{chunk/feed*60*0.9}     │   │
+                       │   │ while running & rpm>0:        │   │
+                       │   │   G1 E{chunk}                 │   │
+                       │   │      F{rpm * mm_per_rev}      │   │
                        │   └───────────────────────────────┘   │
                        └──────────────────────────────────────┘
 ```
@@ -101,11 +102,12 @@ Detailed install + verification steps live in `/duet/README.md`.
 | Function | Wraps | Purpose |
 |---|---|---|
 | `pulsar_purge(mm, feed)` | `M98 P"pulsar_purge.g" E<mm> F<feed>` | **Blocking** prime. Used only by `preheat_purge.script`, before a job. |
-| `pulsar_start_extrusion(feed)` | `M98 P"pulsar_start.g" F<feed>` | Start the daemon — screw begins turning at `feed`. |
-| `pulsar_set_rate(feed)` | `set global.pulsar_feed = <feed>` | **Live** rate/flow (screw speed). Immediate, fire-and-forget, ~1 chunk latency. |
+| `pulsar_start_extrusion(rpm)` | `M98 P"pulsar_start.g" S<rpm>` | Start the daemon — screw begins turning at `rpm` screw RPM. |
+| `pulsar_set_rpm(rpm)` | `set global.pulsar_rpm = <rpm>` | **Live** rate/flow in screw RPM. Immediate, fire-and-forget, ~1 chunk latency. |
+| `pulsar_set_rate(feed)` | `set global.pulsar_rpm = <feed> / global.pulsar_mm_per_rev` | Legacy: rate as E mm/min, converted to RPM on the Duet. |
 | `pulsar_pause()` | `set global.pulsar_running = false` | **Live** pause — screw stops within ~1 chunk. |
 | `pulsar_resume()` | `set global.pulsar_running = true` | **Live** resume at the current rate. |
-| `pulsar_flow_off()` / `pulsar_flow_on(f)` | → `pulsar_pause()` / `pulsar_resume()` | Legacy aliases (flow % is no longer meaningful). Prefer pause/resume/set_rate. |
+| `pulsar_flow_off()` / `pulsar_flow_on(f)` | → `pulsar_pause()` / `pulsar_resume()` | Legacy aliases (flow % is no longer meaningful). Prefer pause/resume/set_rpm. |
 | `pulsar_stop_extrusion()` | `M98 P"pulsar_stop.g"` | Clear pulsar_running, release motor. |
 
 ### Retract (available, not used by the live flow)
@@ -121,11 +123,11 @@ Detailed install + verification steps live in `/duet/README.md`.
 | Barrel zone (H0, "Top") | 215 °C | feed / compression zone. |
 | Nozzle zone (H1, "Bottom") | 245 °C | metering / exit zone. |
 | UR motion speed | 0.035 m/s | ≈ 35 mm/s; tune with feed. |
-| Feed (`pulsar_feed`) | 600 mm/min | screw rate = deposition rate; PETG "usable" from pellet calibration (stall ~720). |
-| Chunk (`pulsar_chunk`) | 5 mm | daemon-side; ~0.5 s/chunk at F600 → ~0.3–0.8 s live-control latency. |
+| Screw RPM (`pulsar_rpm`) | 30 RPM | screw rate = deposition rate; ≈ 598 mm/min E on the Atom. PETG "usable" ≈ 30 RPM, stall ≈ 36 RPM (from the F600 / F720 pellet calibration). |
+| Chunk (`pulsar_chunk`) | 2 mm | daemon-side; ~0.2 s/chunk at 30 RPM. |
 
-Screw speed (`pulsar_feed`) is the volumetric rate — there's no separate
-flow multiplier any more. Calibrate `feed` against your target bead by
+Screw RPM (`pulsar_rpm`) is the volumetric rate — there's no separate
+flow multiplier any more. Calibrate RPM against your target bead by
 weighing extrudate over a fixed time, or from the pellet-calibration
 suite in `gcode-tests/pellet-calibration/`.
 
@@ -153,7 +155,7 @@ blocking read guarantees the step genuinely completed. No polling, no
 "does DWC look close enough" judgement call.
 
 The **live** print program never blocks: it opens a socket, then drives
-everything with fire-and-forget global sets (`pulsar_set_rate`,
+everything with fire-and-forget global sets (`pulsar_set_rpm`,
 `pulsar_pause`, `pulsar_resume`), which return no reply to wait on.
 
 ```
@@ -162,8 +164,8 @@ pulsar_preheat(215, 245)                # BLOCKS until both zones at temp
 pulsar_purge(200, 300)                  # BLOCKS until purge move done
 
 # live program:
-pulsar_start_extrusion(600)             # screw runs continuously
-pulsar_set_rate(350)                    # live rate change (~1 chunk)
+pulsar_start_extrusion(30)              # screw runs continuously at 30 RPM
+pulsar_set_rpm(18)                      # live rate change (~1 chunk)
 pulsar_pause()                          # live pause (~1 chunk)
 pulsar_resume()
 ```
@@ -206,8 +208,9 @@ operator popup + start are in **Pulsar Start** — see
 | Flow / pause changes lag by seconds-to-a-minute | `pulsar_chunk` too large — control waits out the in-flight move | Lower `global.pulsar_chunk` (default 5). This is the whole responsiveness lever; see `duet/README.md` "Responsiveness". |
 | Screw stutters / bead pulses | Chunk so small the stop-start between chunks shows | Raise `pulsar_chunk` a little, or smooth transitions with `M566` (jerk) / `M201` (accel). |
 | "Move duration too long" reappears | `pulsar_chunk` too large for current feed | Lower `global.pulsar_chunk`. |
-| Screw won't turn after a rate change | `pulsar_feed` was set to 0 (daemon skips the chunk — it needs feed > 0) | Set a positive `pulsar_feed`; pause via `pulsar_running`, never via feed 0. |
-| Bead too thin / thick | Feed (screw speed) too low / high, or motion too fast / slow | Adjust `pulsar_set_rate(<feed>)` or UR motion speed. |
+| Screw won't turn after a rate change | `pulsar_rpm` was set to 0 (daemon only runs while rpm > 0) | Set a positive RPM; pause via `pulsar_running`, never via RPM 0. |
+| Commanded RPM doesn't match the screw | Wrong gear ratio or DYZE uSTEP setting in `pulsar_init.g` | Count screw turns at 10 RPM for 60 s; fix `pulsar_gear_ratio` / `pulsar_motor_pulses_per_rev`. |
+| Bead too thin / thick | Screw RPM too low / high, or motion too fast / slow | Adjust `pulsar_set_rpm(<rpm>)` or UR motion speed. |
 | `socket_open` returns true but no comms | Cable, IP mismatch, or firewall | Run `duet_handshake()` after open and verify `M115` response. |
 
 ## CB3 / URScript constraints
@@ -229,7 +232,7 @@ operator popup + start are in **Pulsar Start** — see
   `duet/README.md` for the full history of why.
 - After the cs1↔cs2 swap in `M308`, H0 is the **Top / barrel / feed**
   zone and H1 is the **Bottom / nozzle / metering** zone.
-- Rate/pause are done by setting `global.pulsar_feed` /
+- Rate/pause are done by setting `global.pulsar_rpm` /
   `global.pulsar_running` directly over Telnet, not by `M221`. RRF runs a
   `set global.…` immediately (it's a meta-command, not queued motion), so
   it lands within one daemon iteration. `M221` was dropped from the live

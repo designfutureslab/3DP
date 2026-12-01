@@ -1,40 +1,58 @@
 ; pulsar_init.g — initialise the globals the daemon and macros depend on.
 ;
-; Add this line to config.g (anywhere after the tool definition):
-;   M98 P"pulsar_init.g"
+; Called from config.g BEFORE the M92 line (config.g's M92 reads
+; global.pulsar_steps_per_mm from here), and re-called by the start/stop
+; and debug macros. Safe to re-run: every user-facing global is guarded
+; with `if !exists`, so re-running never resets a value changed at runtime.
+; pulsar_mm_per_rev is the exception — it's DERIVED, so it is recomputed
+; on every call to stay consistent with the hardware constants.
 ;
-; It is safe to re-run — every global is guarded with `if !exists`, so
-; calling this twice won't reset values that have been changed at runtime.
+; RATE IS IN SCREW RPM.
+;   The robot / GH / DWC only ever talk in screw RPM (pulsar_rpm). The
+;   daemon converts RPM to an E feedrate itself, every chunk:
+;       F (mm/min) = pulsar_rpm x pulsar_mm_per_rev
+;   where pulsar_mm_per_rev = E-mm the Duet must command for ONE turn of
+;   the screw. That depends only on the physical drive train:
+;       motor pulses/rev (set on the DYZE uSTEP switch: pos 2 = 3200)
+;     x gearbox ratio     (Pulsar Atom = 6.23:1; big Pulsar = 11.46:1)
+;     / steps per mm      (M92 E — config.g uses pulsar_steps_per_mm)
+;   For the Atom: 3200 x 6.23 / 1000 = 19.936 mm of E per screw turn,
+;   so 30 RPM ~= 598 mm/min (the old F600 default).
+;   If you re-calibrate steps/mm, change pulsar_steps_per_mm (config.g's
+;   M92 follows it) and RPM stays physically correct. For a different
+;   Pulsar or a different uSTEP setting, change the two constants below.
 ;
-; RESPONSIVENESS MODEL (see daemon.g and duet/README.md):
-;   The screw is a stepper, so it only turns while G1 E moves are being
-;   fed to it. daemon.g keeps it fed by looping over SHORT chunks with NO
-;   dwell between them, so consecutive moves blend into one continuous
-;   rotation (no stop = no pulse). Live control is done by setting these
-;   globals directly over Telnet (fire-and-forget), which RRF processes
-;   immediately because they're meta-commands, not queued motion.
+; RESPONSIVENESS (see daemon.g): the daemon loops over SHORT chunks with
+; no dwell, so the screw turns continuously. Live control = setting
+; pulsar_rpm / pulsar_running directly over Telnet (immediate meta-
+; commands, not queued motion). Working in RPM adds nothing to latency —
+; it's one multiply per chunk on the Duet.
 ;
-;   pulsar_chunk : mm of E per daemon move. With no dwell, the look-ahead
-;                  queue fills a few chunks deep, so this ALSO sets how
-;                  much extrusion is committed ahead of a pause/stop
-;                  (queue depth × chunk). SMALL keeps that bounded — 2 mm
-;                  is a good default. Raise only if very short moves make
-;                  the screw hiccup.
-;   pulsar_feed  : F-value (mm/min). This IS the live rate/"flow" knob —
-;                  set it to scale deposition without stopping the screw.
+;   pulsar_rpm     : screw RPM. The live rate / "flow" knob. Must be > 0
+;                    while running (pause via pulsar_running, not rpm 0).
+;   pulsar_chunk   : mm of E per daemon move. Sets how much extrusion is
+;                    committed ahead of a pause/rate change (queue depth x
+;                    chunk). Small keeps that bounded — 2 mm default.
 ;
-; No pulsar_dwell and no G4 in the loop — see daemon.g for why the dwell
-; was removed (it was a queued stop, not a pacing sleep, and caused the
-; pulse). The loop self-paces by blocking on G1 when the queue is full.
-;
-; Block terminators: RRF 3.6 rejects both bare `end` and `endif` with
-; "Bad command: X" as of testing on Ric's Duet. This file uses
-; dedent-based block termination — each `if` block ends at the next
-; line at the same (or lower) indentation.
+; Block terminators: dedent-based (RRF 3.6 rejects `end` and `endif`).
 
+; --- drive-train constants (Pulsar Atom on DYZE driver, uSTEP = 2) ---
+if !exists(global.pulsar_motor_pulses_per_rev)
+  global pulsar_motor_pulses_per_rev = 3200
+if !exists(global.pulsar_gear_ratio)
+  global pulsar_gear_ratio = 6.23
+if !exists(global.pulsar_steps_per_mm)
+  global pulsar_steps_per_mm = 1000
+
+; --- live control ---
 if !exists(global.pulsar_running)
   global pulsar_running = false
-if !exists(global.pulsar_feed)
-  global pulsar_feed = 600
+if !exists(global.pulsar_rpm)
+  global pulsar_rpm = 30
 if !exists(global.pulsar_chunk)
   global pulsar_chunk = 2
+
+; --- derived: E-mm per screw revolution (always recomputed) ---
+if !exists(global.pulsar_mm_per_rev)
+  global pulsar_mm_per_rev = 0
+set global.pulsar_mm_per_rev = global.pulsar_motor_pulses_per_rev * global.pulsar_gear_ratio / global.pulsar_steps_per_mm

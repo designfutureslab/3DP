@@ -7,19 +7,24 @@ program using **Custom Command** components.
 > The model changed materially. The code blocks below have been updated
 > to match, but the canonical source of truth is
 > `urscript/pulsar/lib_pulsar.script` (functions) and the two READMEs.
-> What changed:
+> - **Rate is in screw RPM.** `pulsar_start_extrusion(rpm)` and
+>   `pulsar_set_rpm(rpm)` take screw RPM; the Duet converts RPM to an E
+>   feedrate itself (`pulsar_init.g`). GH only ever sends RPM — the
+>   `[RPM]` token below. **Re-paste the Declaration** after this change.
+>
+> What changed earlier:
 > - **Preheat + purge moved out of the live program** into a separate,
 >   blocking `preheat_purge.script` the operator runs once beforehand.
 >   **Pulsar Setup no longer preheats** — it just connects. The live
 >   program never blocks.
 > - **Live control is via Duet globals**, not `M221`:
->   `pulsar_set_rate(feed)` (rate), `pulsar_pause()` / `pulsar_resume()`.
+>   `pulsar_set_rpm(rpm)` (rate), `pulsar_pause()` / `pulsar_resume()`.
 >   Screw speed *is* the flow — there's no flow-% multiplier any more.
 >   `pulsar_flow_off()` / `pulsar_flow_on()` remain as aliases → pause /
 >   resume.
 > - **No retract** in the pause / layer-change / travel flows (inert on a
->   screw). `pulsar_start_extrusion(feed)` dropped its flow argument.
-> - **PETG defaults:** barrel 215 °C, nozzle 245 °C, feed 600 mm/min.
+>   screw). `pulsar_start_extrusion` dropped its flow argument.
+> - **PETG defaults:** barrel 215 °C, nozzle 245 °C, 30 RPM (≈ old F600).
 
 The GH component has four inputs we care about:
 
@@ -115,7 +120,7 @@ can't embed the quotes with a straight escape sequence.
 
 This block is a **complete, self-contained copy** of the helper library
 (`lib_pulsar.script`). The live print program only calls the
-non-blocking ones — `pulsar_start_extrusion`, `pulsar_set_rate`,
+non-blocking ones — `pulsar_start_extrusion`, `pulsar_set_rpm`,
 `pulsar_pause`, `pulsar_resume`, `pulsar_stop_extrusion`,
 `pulsar_cooldown`, plus `duet_handshake` / `pulsar_show_temp` /
 `pulsar_clear_heater_faults` in Setup. The blocking ones
@@ -210,14 +215,20 @@ debug_pulsar_ready = True
     end
   end
 
-  def pulsar_start_extrusion(feed):
-    duet_send_m98("pulsar_start.g", " F" + to_str(feed))
+  def pulsar_start_extrusion(rpm):
+    duet_send_m98("pulsar_start.g", " S" + to_str(rpm))
   end
 
   # Live control — set Duet globals directly, fire-and-forget. Immediate
   # (meta-command, not queued motion), picked up within ~1 chunk.
+  # Live rate in SCREW RPM — the Pulsar Flow knob.
+  def pulsar_set_rpm(rpm):
+    duet_send_line("set global.pulsar_rpm = " + to_str(rpm))
+  end
+
+  # Legacy: rate as E mm/min, converted to RPM on the Duet.
   def pulsar_set_rate(feed):
-    duet_send_line("set global.pulsar_feed = " + to_str(feed))
+    duet_send_line("set global.pulsar_rpm = " + to_str(feed) + " / global.pulsar_mm_per_rev")
   end
 
   def pulsar_pause():
@@ -229,7 +240,7 @@ debug_pulsar_ready = True
   end
 
   # Legacy aliases — flow % is no longer meaningful (rate = screw speed);
-  # these now just pause / resume. Prefer pulsar_pause/resume/set_rate.
+  # these now just pause / resume. Prefer pulsar_pause/resume/set_rpm.
   def pulsar_flow_off():
     pulsar_pause()
   end
@@ -285,10 +296,10 @@ starts turning.
 
 ```
 popup("Press Ready to start your print", title="Operator_Safety", warning=False, error=False, blocking=True)
-  pulsar_start_extrusion(600)
+  pulsar_start_extrusion(30)
 ```
 
-To change the rate live during the print, call `pulsar_set_rate(<feed>)`
+To change the rate live during the print, call `pulsar_set_rpm(<rpm>)`
 from a Flow component (below). `wait_for_pulsar_enabled(...)` is still
 defined in Setup's Declaration but not called — add it back if/when a
 future Duet→UR safety signal is wired up.
@@ -297,7 +308,7 @@ future Duet→UR safety signal is wired up.
 |---|---|---|
 | `Press Ready to start your print` | — | Popup message text |
 | `Operator_Safety` | — | Popup title |
-| `600` | — | Screw F-value / start rate (mm/min) |
+| `30` | — | Start rate, screw RPM |
 
 ---
 
@@ -391,11 +402,13 @@ pulsar_resume()
 
 ### 8. Pulsar Flow / rate change (anywhere mid-print)
 
-Set the live deposition rate (screw speed, mm/min). Takes effect within
-~one chunk. This replaces the old flow-% component.
+Set the live deposition rate in **screw RPM**. Takes effect within ~one
+chunk (same latency as before — the RPM→feedrate conversion is one
+multiply on the Duet). This replaces the old flow-% component: feed the
+RPM number straight into the token, no percentage maths in GH.
 
 ```
-pulsar_set_rate(450)
+pulsar_set_rpm(22)
 ```
 
 ---
@@ -416,10 +429,10 @@ Order of operations end to end:
    **Stop** (screw off) → return home → **End** (done popup, socket
    closed).
 
-Tune the bead with a single number — `pulsar_start_extrusion(<feed>)`
+Tune the bead with a single number — `pulsar_start_extrusion(<rpm>)`
 in Start — against your spiral's XY speed and layer height. If you want
 to change rate mid-spiral later, add a **Flow** component
-(`pulsar_set_rate`), but you don't need it for a first vase.
+(`pulsar_set_rpm`), but you don't need it for a first vase.
 
 ## Parameterising from Grasshopper
 
@@ -429,8 +442,8 @@ Note: `barrel` / `nozzle` temps now live in `preheat_purge.script`
 | Parameter | Default | Component | Why |
 |---|---|---|---|
 | Duet IP | `172.22.22.100` | Setup | Could change per network |
-| `feed` (F-value) | 600 | Start | Start rate; screw speed = deposition rate |
-| Live rate `feed` | 450 | Flow | Mid-print rate change (`pulsar_set_rate`) |
+| Start RPM | 30 | Start | Start rate; screw RPM = deposition rate |
+| Live RPM | 22 | Flow | Mid-print rate change (`pulsar_set_rpm`) |
 | Start popup text/title | — | Start | Per-print operator notes |
 | End popup text/title | — | End | Per-print operator notes |
 | Pause popup text/title | — | Pause | Per-pause instructions |
@@ -448,7 +461,7 @@ placeholders pre-wired:
 | Placeholder | Maps to |
 |---|---|
 | `[Popup]` | Popup message text |
-| `[F]` | Feed / rate (mm/min = screw speed) |
+| `[RPM]` | Screw RPM (= deposition rate). Replaces the old `[F]` / `[%]` |
 
 ### Setup — Command code
 
@@ -466,7 +479,7 @@ duet_open("172.22.22.100", 23)
 
 ```
 popup("[Popup]", title="Operator_Safety", warning=False, error=False, blocking=True)
-  pulsar_start_extrusion([F])
+  pulsar_start_extrusion([RPM])
 ```
 
 ### Stop — Command code
@@ -507,7 +520,7 @@ pulsar_resume()
 ### Flow / rate — Command code
 
 ```
-pulsar_set_rate([F])
+pulsar_set_rpm([RPM])
 ```
 
 The `"172.22.22.100"` (Duet IP) isn't templated — add an `[IP]`
