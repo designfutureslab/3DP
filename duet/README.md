@@ -170,6 +170,19 @@ These call the same macros / set the same globals the robot does, so
 nothing here is a special code path — it's the production plumbing with
 a button on it.
 
+## Flow calibration (DWC Macros → calibration)
+
+`macros/calibration/Flow_Calibration.g` → upload to `0:/macros/calibration/`.
+With the zones at temp, it asks for material, density, Fmin, Fmax
+(defaults 100 → 1200 mm/min) and seconds per step (default 30). It then
+extrudes at 10 feeds spread evenly between them, and after each one you
+weigh the cup and type the grams in. Rows are appended to
+`0:/sys/pulsar-flowcal.csv` as you go
+(`material,feed_mm_min,seconds,grams,g_per_min,mm3_per_s`), so cancelling
+mid-run keeps what's done. It refuses to run below 180 °C. The file is
+overwritten each run. Grab it from DWC → System, or from
+`http://172.22.22.100/rr_download?name=/sys/pulsar-flowcal.csv` in GH.
+
 ## Resetting state between prints
 
 You don't need to manually reset anything between prints. `pulsar_start.g`
