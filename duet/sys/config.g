@@ -32,7 +32,7 @@ M586 P2 S1                   ; enable Telnet
 ;   T  = step high : step low : dir setup : dir hold, in microseconds —
 ;        safe values for opto-isolated external drivers
 G4 S2                           ; wait for CAN expansion boards to start
-M569 P122.0 S1 R0 T2.5:2.5:5:5  ; 1XD -> DYZE driver
+M569 P122.0 S1 R0 T2.5:2.5:5:5  ; 1XD -> DYZE driver (S1 confirmed on the machine: S0 retracts)
 M584 E122.0                     ; map extruder to the 1XD
 
 ; Microstepping and motor current are set on the DYZE driver's rotary
@@ -134,3 +134,9 @@ M302 P1                        ; allow extrusion regardless of temperature
 
 M584                         ; no axes defined
 M564 S0 H0                   ; allow moves without homing, ignore homing requirement
+
+; Select the Pulsar tool at boot so manual console moves (G1 E...) work
+; straight away — otherwise RRF errors "Attempting to extrude with no tool
+; selected". T0 owns only the extruder drive + fans, no heaters, so this
+; doesn't touch any temperatures.
+T0
